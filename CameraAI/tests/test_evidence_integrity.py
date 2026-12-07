@@ -1,6 +1,8 @@
 """Regression checks without importing the application or touching operator data."""
 import ast
 import asyncio
+import os
+from urllib.parse import quote
 from fastapi import HTTPException
 import re
 import json
@@ -11,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from typing import *
-from unittest.mock import Mock
+from unittest.mock import Mock, AsyncMock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,6 +26,27 @@ def load_function(file, name, **namespace):
     return scope[name]
 
 class EvidenceIntegrityTests(unittest.TestCase):
+    def test_live_stream_has_bounded_open_read_and_releases_on_disconnect(self):
+        cap = Mock()
+        cap.isOpened.return_value = True
+        cv = SimpleNamespace(VideoCapture=Mock(return_value=cap), CAP_FFMPEG=1900,
+                             CAP_PROP_OPEN_TIMEOUT_MSEC=53, CAP_PROP_READ_TIMEOUT_MSEC=54)
+        cfg = SimpleNamespace(DEMO_MODE=False, NVR_USER='camera user', NVR_PASSWORD='pass@word:1',
+                              NVR_HOST='nvr.example', RTSP_PORT=33554)
+        request = SimpleNamespace(is_disconnected=AsyncMock(side_effect=[False, True]))
+        stream = load_function('main.py', 'generate_frames', config=cfg, cv2=cv,
+                               os=SimpleNamespace(environ={}))
+        async def run():
+            generator = stream(11, request)
+            with self.assertRaises(StopAsyncIteration):
+                await generator.__anext__()
+            await generator.aclose()
+        asyncio.run(run())
+        args = cv.VideoCapture.call_args.args
+        self.assertIn('camera%20user:pass%40word%3A1@', args[0])
+        self.assertEqual(args[2], [53, 5000, 54, 5000])
+        cap.release.assert_called_once()
+
     def test_missing_event_clip_never_uses_sample(self):
         find = load_function("vss_search_engine.py", "find_best_clip_for_event")
         self.assertIsNone(find(1, 1, None, allow_sample=True))

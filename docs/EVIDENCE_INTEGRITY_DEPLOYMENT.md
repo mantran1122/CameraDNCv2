@@ -55,6 +55,13 @@ HTTPS, CSP, lỗi bố cục/data-health và chuyển PostgreSQL/streaming chưa
 ```sh
 python -X utf8 -m unittest discover -s CameraAI/tests -p test_evidence_integrity.py
 node --check CameraAI/static/js/app.js
+node CameraAI/tests/test_camera_view.js
 ```
 
 Test hồi quy tách hàm bằng AST để chạy logic thực mà không khởi tạo ứng dụng, listener, cấu hình hay dữ liệu vận hành. Đây chưa phải kiểm thử tích hợp toàn bộ server.
+
+## Bổ sung: khung live đen và tab trình duyệt chờ tải
+
+CameraView dùng ảnh MJPEG loading=lazy để stream không chặn document load. Trạng thái kết nối được hiển thị ngay; sau 15 giây chưa có frame sẽ hiện cảnh báo thay vì tự ẩn overlay. Timer của kênh cũ không được ghi đè trạng thái kênh mới. FFmpeg có giới hạn mở và đọc RTSP 5 giây mỗi lần, đồng thời giải phóng capture khi người xem ngắt kết nối. Nhiều cổng RTSP có thể được thử lần lượt nên tổng thời gian kết nối có thể dài hơn 5 giây.
+
+Kiểm thử cục bộ xác nhận timeout parameters, giải phóng kết nối và hành vi thông báo trên frontend; chưa xác nhận tín hiệu NVR thực tế. Nếu vẫn chưa có hình sau cập nhật, chọn camera rồi thu log `docker compose logs --since 3m --tail 150 camera-ai` để kiểm tra trên máy chủ.

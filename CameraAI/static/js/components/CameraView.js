@@ -203,7 +203,7 @@
 
         buildMediaElement(source) {
             if (source.type === 'mjpeg' || (source.url && source.url.includes('/api/stream/live/'))) {
-                return `<img id="camera-mjpeg-player" class="camera-player-element" src="${source.url}" alt="${this.escapeHtml(source.label || 'Live Camera')}" />`;
+                return `<img id="camera-mjpeg-player" class="camera-player-element" loading="lazy" src="${source.url}" alt="${this.escapeHtml(source.label || 'Live Camera')}" />`;
             } else {
                 return `
                     <video id="camera-video-player" class="camera-player-element" autoplay muted loop playsinline>
@@ -256,7 +256,11 @@
 
             const img = this.container.querySelector('#camera-mjpeg-player');
             if (img) {
+                this.showStatus('Đang kết nối camera…');
+                const sourceUrl = this.source.url;
+                const isCurrent = () => this.container.querySelector('#camera-mjpeg-player') === img;
                 let checkLoadedInterval = setInterval(() => {
+                    if (!isCurrent()) { clearInterval(checkLoadedInterval); return; }
                     if (img.naturalWidth > 0) {
                         this.hideStatus();
                         clearInterval(checkLoadedInterval);
@@ -264,15 +268,18 @@
                 }, 400);
                 setTimeout(() => {
                     clearInterval(checkLoadedInterval);
-                    this.hideStatus();
-                }, 6000);
+                    if (isCurrent() && img.naturalWidth === 0) {
+                        this.showStatus('Chưa nhận được hình từ NVR. Hãy thử kênh khác hoặc kiểm tra kết nối RTSP.');
+                    }
+                }, 15000);
 
                 img.onload = () => this.hideStatus();
                 img.onerror = () => {
-                    this.showStatus('Đang kết nối luồng NVR RTSP...');
+                    if (!isCurrent()) return;
+                    this.showStatus('Không nhận được luồng camera. Đang thử kết nối lại…');
                     setTimeout(() => {
-                        if (this.source && (this.source.type === 'mjpeg' || this.source.url.includes('/api/stream/live/'))) {
-                            img.src = this.source.url + (this.source.url.includes('?') ? '&' : '?') + 't=' + Date.now();
+                        if (isCurrent() && this.source.url === sourceUrl) {
+                            img.src = sourceUrl + (sourceUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
                         }
                     }, 2000);
                 };

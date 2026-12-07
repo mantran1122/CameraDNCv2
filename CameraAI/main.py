@@ -2372,9 +2372,17 @@ async def generate_frames(channel: int, request: Optional[Request] = None):
             candidate_ports = [33554, 554]
 
         for port in candidate_ports:
+            if request is not None and await request.is_disconnected():
+                return
             rtsp_url = f"rtsp://{rtsp_user}:{rtsp_password}@{config.NVR_HOST}:{port}/cam/realmonitor?channel={channel}&subtype=1"
             try:
-                test_cap = await asyncio.to_thread(cv2.VideoCapture, rtsp_url, cv2.CAP_FFMPEG)
+                # Bound each FFmpeg open/read operation, instead of leaving a
+                # browser waiting indefinitely on a silent NVR connection.
+                test_cap = await asyncio.to_thread(
+                    cv2.VideoCapture, rtsp_url, cv2.CAP_FFMPEG,
+                    [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
+                     cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000],
+                )
                 if test_cap is not None and test_cap.isOpened():
                     cap = test_cap
                     if port != config.RTSP_PORT:
@@ -2387,7 +2395,7 @@ async def generate_frames(channel: int, request: Optional[Request] = None):
 
     try:
         while True:
-            if await request.is_disconnected():
+            if request is not None and await request.is_disconnected():
                 break
 
             if config.DEMO_MODE:
@@ -2414,8 +2422,7 @@ async def generate_frames(channel: int, request: Optional[Request] = None):
                     frame = np.full((360, 640, 3), (12, 16, 26), dtype=np.uint8)
                     cv2.rectangle(frame, (20, 20), (620, 340), (30, 41, 59), 1)
                     cv2.putText(frame, f"CAMERA KENH {channel:02d} - TIN HIEU KHONG KHA DUNG", (40, 150), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 165, 255), 2)
-                    cv2.putText(frame, "Goi y: Vui long chon Camera Kenh 11 hoac 18 tren menu", (40, 195), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (200, 220, 240), 1)
-                    cv2.putText(frame, f"NVR: {config.NVR_HOST}:{config.RTSP_PORT} (RTSP 403 Access Denied)", (40, 230), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (100, 116, 139), 1)
+                    cv2.putText(frame, "Khong nhan duoc hinh RTSP. Kiem tra NVR / ket noi mang.", (40, 195), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (200, 220, 240), 1)
                     ret, buffer = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
                     frame_bytes = buffer.tobytes()
                     yield (b'--frame\r\n'
