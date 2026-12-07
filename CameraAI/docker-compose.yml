@@ -33,12 +33,14 @@ services:
     volumes:
       # Mount host storage directory to persist SQLite DB, clips, and NVR config
       - ./storage:/app/storage
+      - ../cosmos_code_base/prompts/profiles:/opt/cameraai-prompts:ro
       # (Tuy chon) Mount o dia NAS truc tiep de luu tru video khong ton dung luong may chu:
       # - /mnt/nas_camera_clips:/app/storage/clips
     env_file:
       - path: .env
         required: false
     environment:
+      - CAMERAAI_COSMOS_PROMPTS_DIR=/opt/cameraai-prompts
       - PYTHONUNBUFFERED=1
       - TZ=Asia/Ho_Chi_Minh
       - USE_DEEPFILTER=true

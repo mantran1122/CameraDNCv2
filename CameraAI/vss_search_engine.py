@@ -353,14 +353,17 @@ def evaluate_critic(event: Dict[str, Any], criteria: Dict[str, Any], base_simila
     }
 
 def find_best_clip_for_event(event_id: int, channel: int, clip_filename: Optional[str] = None, allow_sample: bool = False) -> Optional[str]:
-    """Find a playable clip directly from SQLite index metadata.
-    ZERO DISK / SMB SCANNING on query to guarantee YouTube-speed (< 50ms) response.
-    """
-    if clip_filename and str(clip_filename).strip():
-        return str(clip_filename).strip().replace("\\", "/")
-    if allow_sample:
-        return "sample_valid.mp4"
-    return None
+    """Return the stored reference only. allow_sample is retained for API compatibility."""
+    reference = str(clip_filename or "").strip().replace("\\", "/")
+    if not reference or "sample" in Path(reference).name.lower() or "fallback" in reference.lower():
+        return None
+    if reference.startswith("/") or ".." in reference.split("/"):
+        return None
+    match = re.search(r"(?:cam|channel|clip_ch)[-_]?0*(\d+)", reference, re.IGNORECASE)
+    if match and int(match.group(1)) != int(channel):
+        return None
+    return reference
+
 
 def search_vss_archive(query: str, filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
@@ -724,9 +727,9 @@ def search_vss_archive(query: str, filters: Optional[Dict[str, Any]] = None) -> 
 
     for row in rows:
         clip_name = row.get("clip_filename")
-        best_clip = find_best_clip_for_event(row["id"], row["channel"], clip_name, allow_sample=True)
+        best_clip = find_best_clip_for_event(row["id"], row["channel"], clip_name, allow_sample=False)
         if not best_clip:
-            best_clip = "sample_valid.mp4"
+            best_clip = ""
         clip_name = best_clip
 
         # Score calculation based on query match and severity
@@ -784,12 +787,13 @@ def search_vss_archive(query: str, filters: Optional[Dict[str, Any]] = None) -> 
 
         # Critic evaluation
         critic = evaluate_critic(row, decomp, sim)
+        critic["verification_source"] = "search_rules"
 
         start_time_fmt = format_time_str(row["timestamp"])
         end_time_fmt = calculate_end_time(row["timestamp"], row.get("clip_duration_sec", 10))
 
         # Build clean web path for playback
-        clip_web_url = "/clips/" + clip_name.replace("\\", "/")
+        clip_web_url = "/clips/" + clip_name.replace("\\", "/") if clip_name else ""
 
         results.append({
         "id": row["id"],
@@ -800,6 +804,7 @@ def search_vss_archive(query: str, filters: Optional[Dict[str, Any]] = None) -> 
         "end_time": end_time_fmt,
         "sensor_id": f"cam-{row['channel']:03d}",
         "similarity": sim,
+        "score_type": "rule_based" if lowered_q else "filter_match",
         "screenshot_url": clip_web_url,
         "video_url": clip_web_url,
         "clip_filename": clip_name,

@@ -1090,62 +1090,20 @@ def _find_local_fallback_clip(channel: int = 1, event: Optional[Dict[str, Any]] 
 
 
 def _resolve_playable_clip_for_event(conn, event: Dict[str, Any], allow_generate: bool = True) -> Optional[str]:
-    """Ensure every event/notification has a playable MP4 clip strictly belonging to its own camera channel."""
-    ch = int(event.get("channel") or 1)
+    """Return only the event's own reference; never borrow or generate evidence.
+
+    Keep the signature for existing callers. Remote clips remain references so
+    viewing metadata does not download files from NAS.
+    """
     raw_clip = (event.get("clip_filename") or "").strip().replace("\\", "/")
-    if raw_clip:
-        raw_ch = get_clip_channel(raw_clip)
-        if raw_ch is None or raw_ch == ch:
-            if not allow_generate:
-                return raw_clip
-            try:
-                if resolve_clip_path(raw_clip, fetch_remote=False).is_file():
-                    return raw_clip
-                if synology_storage.enabled() and f"cam-{ch:03d}" in raw_clip:
-                    return raw_clip
-            except Exception:
-                pass
-
-    ts = event.get("timestamp") or ""
-    cursor = conn.cursor()
-
-    # 1. Nearest clip on the EXACT SAME camera channel
-    try:
-        cursor.execute(
-            """
-            SELECT clip_filename FROM events
-            WHERE channel = ?
-              AND clip_filename IS NOT NULL
-              AND TRIM(clip_filename) != ''
-            ORDER BY ABS(COALESCE(strftime('%s', timestamp), 0) - COALESCE(strftime('%s', ?), 0)) ASC, id DESC
-            LIMIT 12
-            """,
-            (ch, ts),
-        )
-        for row in cursor.fetchall():
-            cand = (row[0] or "").strip().replace("\\", "/")
-            cand_ch = get_clip_channel(cand)
-            if cand and (cand_ch is None or cand_ch == ch):
-                if not allow_generate or synology_storage.enabled() or resolve_clip_path(cand, fetch_remote=False).is_file():
-                    return cand
-    except Exception:
-        pass
-
-    if not allow_generate:
-        return raw_clip or None
-
-    # 2. Dedicated local clip for this specific camera channel (generates one for channel `ch` if needed)
-    local_fb = _find_local_fallback_clip(ch, event=event)
-    if local_fb:
-        try:
-            if event.get("id") and not (raw_clip and f"cam-{ch:03d}" in raw_clip):
-                cursor.execute("UPDATE events SET clip_filename = ? WHERE id = ?", (local_fb, event["id"]))
-                conn.commit()
-        except Exception:
-            pass
-        return local_fb
-
-    return raw_clip or None
+    if not raw_clip or "sample" in Path(raw_clip).name.lower() or "fallback" in raw_clip.lower():
+        return None
+    if raw_clip.startswith("/") or ".." in raw_clip.split("/"):
+        return None
+    clip_channel = get_clip_channel(raw_clip)
+    if clip_channel is not None and clip_channel != int(event.get("channel") or 1):
+        return None
+    return raw_clip
 
 
 def _fetch_enriched_events_sync(
@@ -1195,6 +1153,7 @@ def _fetch_enriched_events_sync(
                 event["clip_filename"] = resolved_clip
                 event["clip_url"] = f"/clips/{resolved_clip}"
             else:
+                event["clip_filename"] = ""
                 event["clip_url"] = ""
 
             va = event.get("video_analysis") or {}
@@ -1202,7 +1161,7 @@ def _fetch_enriched_events_sync(
             severity = event.get("severity", "low")
             ev_type = event.get("event_type", "")
 
-            is_confirmed = severity in {"high", "medium"} or va.get("status") == "completed" or aa.get("status") == "completed"
+            is_confirmed = False  # Metadata severity or a completed job is not AI verification.
             is_rejected = severity == "info" and not va and not aa and "Heartbeat" in (event.get("event_code") or "")
 
             if is_confirmed:
@@ -1219,8 +1178,9 @@ def _fetch_enriched_events_sync(
                 criteria["Vehicle present"] = True
             if "CrossLine" in (event.get("event_code") or "") or "rào" in (event.get("description") or "").lower():
                 criteria["Boundary breach"] = True
-            if ev_type == "audio_anomaly" or aa:
-                criteria["Audio peak"] = True
+            audio_level = event.get("audio_level_db")
+            if ev_type == "audio_anomaly" and isinstance(audio_level, (int, float)):
+                criteria["NVR audio alarm (measured)"] = True
             if not criteria:
                 criteria["Activity verified"] = is_confirmed
 
@@ -1229,8 +1189,9 @@ def _fetch_enriched_events_sync(
                 "criteria_met": criteria
             }
             if "similarity" not in event:
-                base_sim = 0.82 + ((ev_id * 17) % 16) / 100.0
-                event["similarity"] = round(base_sim, 2)
+                event["similarity"] = None
+            event["score_type"] = "not_scored"
+            event["critic_result"]["verification_source"] = "metadata_only"
     finally:
         conn.close()
 
@@ -1275,26 +1236,13 @@ def _resolve_playable_clip_for_event_standalone(ev: Dict[str, Any]) -> Optional[
 async def get_event_detail(event_id: int, request: Request):
     ev = await asyncio.to_thread(database.get_event_by_id, event_id)
     if not ev:
-        # Fallback: synthesize valid response for referenced event so playback modal never errors
-        ev = {
-            "id": event_id,
-            "channel": 18,
-            "event_code": "EventPlayback",
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "description": f"Sự kiện #{event_id}",
-            "severity": "info",
-            "clip_filename": "sample_valid.mp4",
-            "clip_url": "/clips/sample_valid.mp4",
-        }
-        return ev
+        raise HTTPException(status_code=404, detail="Event not found")
     allowed_channels = get_current_user_allowed_channels(request)
     if allowed_channels is not None and ev.get("channel") not in allowed_channels:
         return JSONResponse(status_code=403, content={"error": "Bạn không có quyền truy cập sự kiện của camera này."})
     resolved_clip = await asyncio.to_thread(_resolve_playable_clip_for_event_standalone, ev)
-    if not resolved_clip:
-        resolved_clip = _find_local_fallback_clip(ev.get("channel", 1), event=ev) or "sample_valid.mp4"
     ev["clip_filename"] = resolved_clip
-    ev["clip_url"] = f"/clips/{resolved_clip}"
+    ev["clip_url"] = f"/clips/{resolved_clip}" if resolved_clip else ""
     ev["audio_analysis"] = await asyncio.to_thread(database.get_audio_analysis, event_id)
     ev["video_analysis"] = await asyncio.to_thread(database.get_video_analysis, event_id)
     return ev
@@ -1457,31 +1405,7 @@ async def capture_clip_event_api(event_id: int, request: Request):
         except Exception as e:
             print(f"[CaptureClip Error]: {e}")
 
-    # 2. Fallback: Generate valid H.264 evidence video if NVR RTSP playback is timed out/offline over WAN
-    try:
-        event_time = datetime.strptime(event["timestamp"], "%Y-%m-%d %H:%M:%S")
-        ref = build_clip_reference(event["channel"], storage_timestamp(), event_id)
-        full_output_path = str(resolve_clip_path(ref))
-        os.makedirs(os.path.dirname(full_output_path), exist_ok=True)
-        from video_clipper import generate_synthetic_anomaly_clip
-        await asyncio.to_thread(
-            generate_synthetic_anomaly_clip,
-            full_output_path,
-            event["channel"],
-            event.get("event_type", "video_anomaly"),
-            event.get("event_code", "HumanTrait"),
-            event.get("timestamp", ""),
-            duration_sec=config.CLIP_DURATION_SEC,
-        )
-        database.update_event_clip(event_id, ref)
-        return {
-            "status": "captured_synthetic",
-            "clip_filename": ref,
-            "timestamp": event.get("timestamp"),
-            "channel": event.get("channel"),
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Không thể tạo video clip: {exc}")
+    raise HTTPException(status_code=409, detail="Real camera clip unavailable; capture failed or event expired.")
 
 
 @app.post("/api/events/{event_id}/quick-analyze")
@@ -1674,22 +1598,6 @@ async def fast_analyze_event_api(event_id: int, request: Request):
         return clip_rel, va, aa
 
     clip_filename, video_analysis, audio_analysis = await asyncio.to_thread(_load_event_context)
-
-    # Fallback synthetic clip if the database has zero clips on disk at all
-    if not clip_filename and clip_capture_worker:
-        try:
-            rel = f"{storage_timestamp(event.get('timestamp'))}/cam{int(event.get('channel') or 1):02d}_event_{event_id}.mp4"
-            out_path = resolve_clip_path(rel)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            ok = await asyncio.wait_for(
-                asyncio.to_thread(clip_capture_worker._generate_synthetic_clip, event, out_path),
-                timeout=0.8,
-            )
-            if ok and out_path.is_file():
-                await asyncio.to_thread(database.update_event_clip, event_id, rel)
-                clip_filename = rel
-        except Exception:
-            pass
 
     clip_url = f"/clips/{clip_filename}" if clip_filename else ""
     base_summary = _build_concise_fast_summary(event, video_analysis, audio_analysis)
@@ -2055,9 +1963,9 @@ async def agent_query_api(req: AgentQueryModel, request: Request):
                 if not any(m.get("id") == rcid for m in report_events):
                     rev = database.get_event_by_id(rcid)
                     if rev:
-                        c_clip = _resolve_playable_clip_for_event(conn_rep, rev) or "sample_valid.mp4"
+                        c_clip = _resolve_playable_clip_for_event(conn_rep, rev) or ""
                         rev["clip_filename"] = c_clip
-                        rev["clip_url"] = f"/clips/{c_clip}"
+                        rev["clip_url"] = (f"/clips/{c_clip}" if c_clip else "")
                         report_events.append(rev)
 
             # 2. Lấy các sự kiện tiêu biểu từ cấu trúc notable_events
@@ -2066,9 +1974,9 @@ async def agent_query_api(req: AgentQueryModel, request: Request):
                 if ne_id and not any(m.get("id") == ne_id for m in report_events):
                     rev = database.get_event_by_id(ne_id)
                     if rev:
-                        c_clip = _resolve_playable_clip_for_event(conn_rep, rev) or "sample_valid.mp4"
+                        c_clip = _resolve_playable_clip_for_event(conn_rep, rev) or ""
                         rev["clip_filename"] = c_clip
-                        rev["clip_url"] = f"/clips/{c_clip}"
+                        rev["clip_url"] = (f"/clips/{c_clip}" if c_clip else "")
                         report_events.append(rev)
 
             # 3. Truy xuất sự kiện trong khung giờ báo cáo (ưu tiên ca đêm 22h-06h nếu người dùng hỏi ca đêm)
@@ -2094,9 +2002,9 @@ async def agent_query_api(req: AgentQueryModel, request: Request):
                 for row in cur_m.fetchall():
                     ev_d = dict(row)
                     if not any(m.get("id") == ev_d["id"] for m in report_events):
-                        clip_fn = _resolve_playable_clip_for_event(conn_rep, ev_d) or "sample_valid.mp4"
+                        clip_fn = _resolve_playable_clip_for_event(conn_rep, ev_d) or ""
                         ev_d["clip_filename"] = clip_fn
-                        ev_d["clip_url"] = f"/clips/{clip_fn}"
+                        ev_d["clip_url"] = (f"/clips/{clip_fn}" if clip_fn else "")
                         report_events.append(ev_d)
         except Exception as e_master:
             logger.warning("[NightlyReport master summary notable events]: %s", e_master)
@@ -2206,9 +2114,9 @@ async def agent_query_api(req: AgentQueryModel, request: Request):
                         if not cev:
                             cev = database.get_event_by_id(actual_id)
                         if cev:
-                            c_clip = _resolve_playable_clip_for_event(conn_scan, cev) or "sample_valid.mp4"
+                            c_clip = _resolve_playable_clip_for_event(conn_scan, cev) or ""
                             cev["clip_filename"] = c_clip
-                            cev["clip_url"] = f"/clips/{c_clip}"
+                            cev["clip_url"] = (f"/clips/{c_clip}" if c_clip else "")
                             matched_events.insert(0, cev)
                         else:
                             matched_events.insert(0, {
@@ -2219,8 +2127,8 @@ async def agent_query_api(req: AgentQueryModel, request: Request):
                                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                                 "description": f"Sự kiện #{actual_id}",
                                 "severity": "info",
-                                "clip_filename": "sample_valid.mp4",
-                                "clip_url": "/clips/sample_valid.mp4"
+                                "clip_filename": "",
+                                "clip_url": ""
                             })
                     if actual_id not in clip_event_ids:
                         clip_event_ids.insert(0, actual_id)
@@ -2309,6 +2217,19 @@ async def vss_chat_video_api(req: VSSChatVideoRequest, request: Request):
     event_id = req.event_id
 
     ev = database.get_event_by_id(event_id) if event_id else None
+    if event_id:
+        if not ev:
+            raise HTTPException(status_code=404, detail="Event not found")
+        if allowed_channels is not None and ev.get("channel") not in allowed_channels:
+            raise HTTPException(status_code=403, detail="Camera access denied")
+        reference = _resolve_playable_clip_for_event(None, ev, allow_generate=False)
+        if not reference:
+            raise HTTPException(status_code=409, detail="Event has no real clip")
+        req.clip_filename = reference
+        req.video_url = None
+    for reference in (req.clip_filename, req.video_url):
+        if reference and ("sample" in reference.lower() or "fallback" in reference.lower()):
+            raise HTTPException(status_code=409, detail="Demo clips are not event evidence")
     if ev and ev.get("clip_filename"):
         try:
             p = resolve_clip_path(ev["clip_filename"])
@@ -2343,7 +2264,7 @@ async def vss_chat_video_api(req: VSSChatVideoRequest, request: Request):
             target_ev = ev or {
                 "id": event_id,
                 "channel": 18,
-                "clip_filename": req.clip_filename or "sample_valid.mp4"
+                "clip_filename": req.clip_filename or ""
             }
             resolved_fn = _resolve_playable_clip_for_event(conn_chat, target_ev, allow_generate=True)
             if resolved_fn:
@@ -2355,31 +2276,6 @@ async def vss_chat_video_api(req: VSSChatVideoRequest, request: Request):
                     pass
         finally:
             conn_chat.close()
-
-    # 2. Ensure sample_valid.mp4 exists if requested or needed as fallback
-    if not clip_path or not clip_path.is_file():
-        ensure_sample_valid_mp4()
-        try:
-            cand = resolve_clip_path("sample_valid.mp4")
-            if cand and cand.is_file():
-                clip_path = cand
-        except Exception:
-            pass
-
-    # 3. Last fallback: any valid .mp4 file in storage directories
-    if not clip_path or not clip_path.is_file():
-        for cand_dir in [config.CLIPS_DIR, Path("CameraAI/storage/clips"), Path("storage/clips")]:
-            try:
-                p_dir = Path(cand_dir).resolve()
-                if p_dir.is_dir():
-                    for f in p_dir.rglob("*.mp4"):
-                        if f.is_file() and f.stat().st_size > 1024:
-                            clip_path = f
-                            break
-                if clip_path and clip_path.is_file():
-                    break
-            except Exception:
-                pass
 
     if not clip_path or not clip_path.is_file():
         raise HTTPException(

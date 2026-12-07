@@ -43,6 +43,7 @@ services:
     volumes:
       # Mount source directory so git pull updates templates/static/code immediately without image rebuild
       - ./CameraAI:/app
+      - ./cosmos_code_base/prompts/profiles:/opt/cameraai-prompts:ro
       # Mount host storage directory to persist SQLite DB, clips, and NVR config
       - ./CameraAI/storage:/app/storage
       # (Tuy chon) Mount o dia NAS truc tiep de luu tru video khong ton dung luong may chu:
@@ -51,6 +52,7 @@ services:
       - path: ./CameraAI/.env
         required: false
     environment:
+      - CAMERAAI_COSMOS_PROMPTS_DIR=/opt/cameraai-prompts
       - PYTHONUNBUFFERED=1
       - TZ=Asia/Ho_Chi_Minh
       - USE_DEEPFILTER=true

@@ -1,4 +1,5 @@
 import time
+import math
 import json
 import re
 import threading
@@ -179,15 +180,26 @@ class DahuaNVRListener(threading.Thread):
     def process_event_block(self, block_str: str):
         event_data = {}
 
-        for line in block_str.strip().splitlines():
-            for field in line.split(";"):
-                if "=" not in field:
-                    continue
-                key, val = field.split("=", 1)
-                key = key.strip()
-                if key:
-                    canonical_key = {"code": "Code", "action": "action", "index": "index"}.get(key.lower(), key)
-                    event_data[canonical_key] = val.strip()
+        # Dahua data is a terminal JSON payload, often spread over many lines.
+        # Splitting it on newlines/semicolons truncates JSON strings and objects.
+        payload_match = re.search(r"(?:^|[;\r\n])\s*data\s*=", block_str, re.IGNORECASE)
+        header = block_str[:payload_match.start()] if payload_match else block_str
+        for field in re.split(r"[;\r\n]+", header.strip()):
+            if "=" not in field:
+                continue
+            key, val = field.split("=", 1)
+            key = key.strip()
+            if key:
+                canonical_key = {"code": "Code", "action": "action", "index": "index"}.get(key.lower(), key)
+                event_data[canonical_key] = val.strip()
+        if payload_match:
+            payload = block_str[payload_match.end():].strip()
+            event_data["raw_data"] = payload
+            try:
+                event_data["data"] = json.loads(payload)
+            except (ValueError, TypeError):
+                event_data["data"] = payload
+                event_data["data_parse_error"] = True
 
         code = event_data.get("Code")
         action = event_data.get("action")
@@ -287,8 +299,14 @@ class DahuaNVRListener(threading.Thread):
         if is_alert_event and code in config.AUDIO_EVENT_CODES:
             event_type = "audio_anomaly"
             severity = "high"
-            audio_db = float(event_data.get("AudioValue", 85.0))
-            description = f"Cảnh Báo Âm Thanh: {vn_code} ({audio_db} dB) tại Cam {channel:02d}"
+            try:
+                audio_db = float(event_data["AudioValue"])
+                if not math.isfinite(audio_db):
+                    audio_db = None
+            except (KeyError, ValueError, TypeError):
+                audio_db = None
+            measured = f" ({audio_db} dB)" if audio_db is not None else " (NVR không cung cấp mức âm)"
+            description = f"Cảnh Báo Âm Thanh: {vn_code}{measured} tại Cam {channel:02d}"
         elif is_alert_event:
             event_type = "video_anomaly"
             severity = "high" if (code in config.CRITICAL_ANOMALY_CODES or is_zalo_alert) else "medium"

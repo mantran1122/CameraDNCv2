@@ -6375,7 +6375,7 @@
                         <div class="win11-menu win11-dropdown" id="sort-menu" style="display: none;">
                             <div class="win11-menu-item" onclick="setSortMode('similarity')">
                                 <span class="win11-radio-dot" id="sort-dot-similarity">•</span>
-                                <span class="win11-menu-label">Highest Similarity</span>
+                                <span class="win11-menu-label">Điểm phù hợp cao nhất</span>
                             </div>
                             <div class="win11-menu-item" onclick="setSortMode('newest')">
                                 <span class="win11-radio-dot" id="sort-dot-newest">&nbsp;</span>
@@ -8549,14 +8549,13 @@ user=None`;
 
             if (existingItem) {
                 const title = existingItem.title || existingItem.video_name || `Sự kiện #${cleanId}`;
-                const clipUrl = existingItem.video_url || existingItem.clip_url || '/clips/sample_valid.mp4';
+                const clipUrl = existingItem.video_url || existingItem.clip_url || '';
                 openVideoModal(title, clipUrl, parseInt(cleanId));
                 highlightVideoCard(cleanId);
                 return;
             }
 
             // 2. Nếu chưa có trong danh sách hiện tại (sự kiện lịch sử/báo cáo): mở modal ngay từ API
-            openVideoModal(`Đang mở video clip sự kiện #${cleanId}...`, '/clips/sample_valid.mp4', parseInt(cleanId));
 
             try {
                 const res = await fetch(`/api/events/${cleanId}`);
@@ -8565,7 +8564,7 @@ user=None`;
                     if (ev && !ev.error) {
                         const chStr = String(ev.channel || 1).padStart(2, '0');
                         const title = `Cam ${chStr} - ${ev.event_code || 'Sự kiện'} (#${cleanId})`;
-                        const clipUrl = ev.clip_url || (ev.clip_filename ? `/clips/${ev.clip_filename.replace(/\\/g, '/')}` : '/clips/sample_valid.mp4');
+                        const clipUrl = ev.clip_url || (ev.clip_filename ? `/clips/${ev.clip_filename.replace(/\\/g, '/')}` : '');
                         openVideoModal(title, clipUrl, parseInt(cleanId));
                         highlightVideoCard(cleanId);
                     }
@@ -8868,12 +8867,14 @@ user=None`;
         function attachVideoByIndex(idx) {
             const item = window.latestSearchResults?.[idx];
             if (!item) return;
+            if (!item.video_url) { alert('Chưa có clip thật để phân tích.'); return; }
             attachVideoToChat(item.title, item.start_time, item.end_time, item.video_url, item.clip_filename, item.id || item.event_id);
         }
 
         function openVideoModalByIndex(idx) {
             const item = window.latestSearchResults?.[idx];
             if (!item) return;
+            if (!item.video_url) { alert('Chưa có clip thật cho sự kiện này.'); return; }
             openVideoModal(item.title, item.video_url, item.id || item.event_id);
         }
 
@@ -8910,11 +8911,11 @@ user=None`;
                 const criticHeader = item.critic_result?.result === 'confirmed' 
                     ? `<div class="critic-tag-confirmed">
                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                         <span>Confirmed</span>
+                         <span>Khớp quy tắc tìm kiếm</span>
                        </div>`
                     : `<div class="critic-tag-rejected">
                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                         <span>Rejected</span>
+                         <span>Chưa khớp quy tắc</span>
                        </div>`;
 
                 const pills = item.pills || Object.entries(item.critic_result?.criteria_met || {}).map(([k, v]) => `${k}: ${v ? '✓' : '✗'}`);
@@ -8933,7 +8934,7 @@ user=None`;
                 const cardHtml = `
                     <div class="vss-video-card ${borderClass}" id="video-card-${eventIdAttr || idx}" data-event-id="${eventIdAttr}" onclick="openVideoModalByIndex(${idx})">
                         <div class="card-thumb-area">
-                            <video src="${escapeHtml(videoUrl)}" muted playsinline preload="metadata" style="width: 100%; height: 100%; object-fit: cover;" onmouseover="this.play().catch(()=>{})" onmouseout="this.pause()"></video>
+                            ${videoUrl ? `<video src="${escapeHtml(videoUrl)}" muted playsinline preload="none" style="width: 100%; height: 100%; object-fit: cover;" onmouseover="this.play().catch(()=>{})" onmouseout="this.pause()"></video>` : `<span>Chưa có clip thật</span>`}
                             <div class="thumb-bbox"></div>
                             <div class="thumb-play-overlay">
                                 <div class="play-icon-box">
@@ -8946,7 +8947,7 @@ user=None`;
                             <div class="card-header-bar">
                                 <span class="card-title" title="${escapeHtml(cardTitle)}">${escapeHtml(cardTitle)}</span>
                                 <div style="display: flex; gap: 4px; align-items: center;">
-                                    <a href="${escapeHtml(videoUrl)}${videoUrl.includes('?') ? '&' : '?'}download=1" download="${escapeHtml(cardTitle)}.mp4" class="card-chat-btn" onclick="event.stopPropagation()" title="Tải trực tiếp video clip MP4 về máy" style="display: inline-flex; align-items: center; justify-content: center; text-decoration: none; padding: 0 6px;">
+                                    <a href="${escapeHtml(videoUrl)}${videoUrl.includes('?') ? '&' : '?'}download=1" download="${escapeHtml(cardTitle)}.mp4" class="card-chat-btn" onclick="event.stopPropagation()" title="Tải trực tiếp video clip MP4 về máy" style="display: ${videoUrl ? 'inline-flex' : 'none'}; align-items: center; justify-content: center; text-decoration: none; padding: 0 6px;">
                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                                     </a>
                                     <button class="card-chat-btn" onclick="event.stopPropagation(); attachVideoByIndex(${idx})" title="Phân tích chi tiết video này với Server AI">+ Chat</button>
@@ -8954,8 +8955,8 @@ user=None`;
                             </div>
                             <div class="card-footer-bar">
                                 <div class="similarity-row">
-                                    <span class="similarity-label">Similarity:</span>
-                                    <span class="similarity-badge">${item.similarity?.toFixed(2) || '0.00'}</span>
+                                    <span class="similarity-label">Điểm phù hợp (quy tắc):</span>
+                                    <span class="similarity-badge">${item.score_type === 'filter_match' ? '—' : (item.similarity?.toFixed(2) || '—')}</span>
                                 </div>
                                 ${criticHeader}
                                 <div class="critic-details-pills">
@@ -9773,6 +9774,10 @@ user=None`;
         let currentModalVideoUrl = '';
 
         function openVideoModal(title, url, eventId = null) {
+            if (!url || /sample|fallback/i.test(url)) {
+                alert('Chưa có clip thật cho sự kiện này.');
+                return;
+            }
             const modal = document.getElementById('video-playback-modal');
             const titleEl = document.getElementById('modal-video-title');
             const videoEl = document.getElementById('modal-video-element');
@@ -11799,7 +11804,7 @@ user=None`;
                     const label = getNccEventLabel(ev.event_code);
                     const timeStr = (ev.timestamp || '').split(' ')[1] || ev.timestamp || '';
                     const clipUrl = ev.clip_filename ? `/clips/${ev.clip_filename}` : '';
-                    const conf = ev.similarity ? (ev.similarity * 100).toFixed(0) : (92 + (ev.id % 7));
+                    const conf = ev.similarity != null ? (ev.similarity * 100).toFixed(0) : '?';
 
                     return `
                         <div class="ncc-item-card event-item" id="ncc-ev-item-${ev.id}" onclick="selectNccCamera(${ev.channel}, '${clipUrl}')">
@@ -11855,7 +11860,7 @@ user=None`;
                                 const label = getNccEventLabel(ev.event_code);
                                 const timeStr = (ev.timestamp || '').split(' ')[1] || ev.timestamp || '';
                                 const clipUrl = ev.clip_filename ? `/clips/${ev.clip_filename}` : '';
-                                const conf = ev.similarity ? (ev.similarity * 100).toFixed(0) : (94 + (ev.id % 6));
+                                const conf = ev.similarity != null ? (ev.similarity * 100).toFixed(0) : '?';
 
                                 const card = document.createElement('div');
                                 card.className = 'ncc-item-card event-item';

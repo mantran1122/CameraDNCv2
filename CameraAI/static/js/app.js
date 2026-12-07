@@ -121,9 +121,15 @@ async function loadNVRConfigUI() {
 }
 
 // Fetch Daily Summary Metrics & AI Text
+let dailySummaryBusy = false;
+let dailySummaryLastAttempt = -Infinity;
 async function fetchDailySummary() {
+    if (dailySummaryBusy || performance.now() - dailySummaryLastAttempt < 30000) return;
+    dailySummaryBusy = true;
+    dailySummaryLastAttempt = performance.now();
     try {
-        const res = await fetch('/api/summary/daily');
+        const res = await fetch('/api/summary/daily', { signal: AbortSignal.timeout(15000) });
+        if (!res.ok) throw new Error(`Summary HTTP ${res.status}`);
         const data = await res.json();
 
         document.getElementById('val-total-events').innerText = data.total_events || 0;
@@ -137,6 +143,8 @@ async function fetchDailySummary() {
         renderActivityChart(data.hourly_distribution, data.hourly_anomalies);
     } catch (err) {
         console.error('Error fetching summary:', err);
+    } finally {
+        dailySummaryBusy = false;
     }
 }
 
@@ -998,8 +1006,7 @@ async function executeVssSearch() {
                 return false;
             }
 
-            const sim = Number(ev.similarity) || 0.85;
-            if (sim < vssMinSimilarity) return false;
+            if (ev.similarity != null && Number(ev.similarity) < vssMinSimilarity) return false;
 
             const critic = ev.critic_result?.result || 'unverified';
             if (vssQuickFilter === 'confirmed' && critic !== 'confirmed') {
@@ -1076,9 +1083,9 @@ function createVssVideoCard(ev, idx) {
     const videoName = ev.video_name || `Camera Kênh ${String(ev.channel || 1).padStart(2, '0')}`;
     const timestamp = ev.timestamp || '--:--:--';
     const timeOnly = timestamp.split(' ')[1] || timestamp;
-    const similarity = (Number(ev.similarity) || 0.85).toFixed(2);
+    const similarity = ev.similarity == null ? '—' : Number(ev.similarity).toFixed(2);
 
-    const criticBadgeText = critic === 'confirmed' ? '✓ Confirmed' : critic === 'rejected' ? '✗ Rejected' : '? Unverified';
+    const criticBadgeText = critic === 'confirmed' ? '✓ Khớp quy tắc' : critic === 'rejected' ? '✗ Chưa khớp' : '? Chưa xác minh';
     const criticBadgeClass = `vss-critic-badge ${critic}`;
 
     // Criteria chips
@@ -1120,7 +1127,7 @@ function createVssVideoCard(ev, idx) {
                 ${ev.description || 'Sự kiện ghi nhận từ camera Dahua'}
             </div>
             <div class="vss-card-score-row">
-                <span>Similarity:</span>
+                <span>Điểm phù hợp (quy tắc):</span>
                 <span class="vss-card-similarity">${similarity}</span>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center;">
